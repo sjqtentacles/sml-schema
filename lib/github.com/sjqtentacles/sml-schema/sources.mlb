@@ -1,0 +1,11 @@
+(* Source files for sml-schema, in dependency order. Pulls in the vendored
+   sml-json (JSON AST + parser) and sml-rederiv (regex pattern matching
+   for the `pattern` keyword). *)
+
+$(SML_LIB)/basis/basis.mlb
+
+../sml-json/src/json.mlb
+../sml-rederiv/lib/github.com/sjqtentacles/sml-rederiv/rederiv.mlb
+
+schema.sig
+schema.sml

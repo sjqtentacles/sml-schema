@@ -1,0 +1,8 @@
+(* MLton basis file for the sml-rederiv library.
+ * Brings `structure Rederiv` into scope. *)
+local
+  $(SML_LIB)/basis/basis.mlb
+in
+  rederiv.sig
+  rederiv.sml
+end

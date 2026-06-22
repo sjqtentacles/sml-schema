@@ -1,0 +1,7 @@
+(* sml-schema: public library basis. Re-exports the vendored sml-json and
+   sml-rederiv plus the schema sources, so a consumer gets the Schema
+   structure. *)
+
+$(SML_LIB)/basis/basis.mlb
+
+sources.mlb
