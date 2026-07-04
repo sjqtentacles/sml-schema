@@ -54,20 +54,27 @@ struct
           SOME (_, v) => SOME v
         | NONE => NONE
 
-  (* Coerce a JSON value to an int, or raise Fail. *)
+  (* Coerce a JSON value to an int, or raise Fail. A JInt now carries an
+     arbitrary-precision IntInf.int (any size), so narrow it to a machine int
+     for the count/length fields it feeds (minItems, maxLength, ...); a value
+     past this compiler's Int range is out of range for such a constraint and
+     raises, matching the local "raise Fail on bad input" style. *)
   fun asInt v =
       case v of
-          JInt n => n
+          JInt n =>
+            (IntInf.toInt n
+             handle Overflow => raise Fail "integer out of range")
         | JReal r =>
             if Real.== (r, Real.fromInt (Real.round r))
             then Real.round r
             else raise Fail "expected an integer"
         | _ => raise Fail "expected a number"
 
-  (* Coerce a JSON value to a real, or raise Fail. *)
+  (* Coerce a JSON value to a real, or raise Fail. JInt is an arbitrary-
+     precision IntInf.int, so convert with Real.fromLargeInt. *)
   fun asReal v =
       case v of
-          JInt n => Real.fromInt n
+          JInt n => Real.fromLargeInt n
         | JReal r => r
         | _ => raise Fail "expected a number"
 
@@ -289,10 +296,10 @@ struct
       case (a, b) of
           (JNull, JNull) => true
         | (JBool x, JBool y) => x = y
-        | (JInt x, JInt y) => x = y
+        | (JInt x, JInt y) => x = y   (* IntInf eqtype: exact, any size *)
         | (JReal x, JReal y) => Real.== (x, y)
-        | (JInt x, JReal y) => Real.== (Real.fromInt x, y)
-        | (JReal x, JInt y) => Real.== (x, Real.fromInt y)
+        | (JInt x, JReal y) => Real.== (Real.fromLargeInt x, y)
+        | (JReal x, JInt y) => Real.== (x, Real.fromLargeInt y)
         | (JStr x, JStr y) => x = y
         | (JArr xs, JArr ys) =>
             length xs = length ys andalso ListPair.all jsonEq (xs, ys)
@@ -574,7 +581,7 @@ struct
                             exclusiveMaximum, instance) =
           let
             val r = case instance of
-                        JInt n => Real.fromInt n
+                        JInt n => Real.fromLargeInt n  (* IntInf: any size *)
                       | JReal x => x
                       | _ => 0.0
             val minErr =

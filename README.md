@@ -32,9 +32,13 @@ AST and parser) and [`sml-rederiv`](https://github.com/sjqtentacles/sml-rederiv)
 ## Status
 
 Working and tested. The parser and validator cover all the keywords listed
-above, exercised by a test suite spanning type validation, object/array
-constraints, numeric bounds, pattern matching, enum/const, combinators, and
-local `$ref`/`$defs` resolution.
+above, exercised by a test suite of 70 assertions spanning type validation,
+object/array constraints, numeric bounds, pattern matching, enum/const,
+combinators, local `$ref`/`$defs` resolution, and large integers. Integer
+JSON values carry an arbitrary-precision `IntInf.int` (via the vendored
+`sml-json`), so a value past 2^31 validates losslessly and identically under
+MLton (32-bit default `int`) and Poly/ML (63-bit `int`) -- both fixed-width;
+only `IntInf` is arbitrary precision.
 
 ## Portability
 

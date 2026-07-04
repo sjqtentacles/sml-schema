@@ -247,6 +247,37 @@ struct
                            refPropSch, "{\"x\":1}")
       val () = checkInvalid ("$ref in property invalid",
                              refPropSch, "{\"x\":-1}")
+
+      val () = section "large integers (IntInf)"
+
+      (* 1700000000000 (> 2^31) parses to a JInt carrying an IntInf.int, so it
+         must validate without overflowing. MLton's default `int` is 32-bit and
+         Poly/ML's is 63-bit -- both fixed-width -- so only the arbitrary-
+         precision IntInf keeps this lossless and identical across compilers. *)
+      val () = checkValid ("integer type accepts value past 2^31",
+                           "{\"type\":\"integer\"}", "1700000000000")
+      val () = checkValid ("number type accepts value past 2^31",
+                           "{\"type\":\"number\"}", "1700000000000")
+
+      (* Numeric bounds must still compare correctly for large integers: the
+         value converts to a real for the bound check without raising. *)
+      val bigRangeSch =
+          "{\"type\":\"integer\",\"minimum\":1000000000000,\"maximum\":2000000000000}"
+      val () = checkValid ("large integer within large bounds",
+                           bigRangeSch, "1700000000000")
+      val () = checkInvalid ("large integer below large minimum",
+                             bigRangeSch, "500000000000")
+      val () = checkInvalid ("large integer above large maximum",
+                             bigRangeSch, "3000000000000")
+
+      (* const/enum equality on a large integer exercises the IntInf eqtype
+         comparison in jsonEq (no conversion to a fixed-width int). *)
+      val () = checkValid ("const matches large integer",
+                           "{\"const\":1700000000000}", "1700000000000")
+      val () = checkInvalid ("const rejects near-miss large integer",
+                             "{\"const\":1700000000000}", "1700000000001")
+      val () = checkValid ("enum accepts large integer member",
+                           "{\"enum\":[1700000000000,\"x\"]}", "1700000000000")
     in
       ()
     end
