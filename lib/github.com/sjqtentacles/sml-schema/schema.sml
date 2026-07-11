@@ -327,6 +327,26 @@ struct
         | JReal r => Real.== (r, Real.fromInt (Real.round r))
         | _ => false
 
+  (* Format a bound value (from `minimum`/`maximum`/etc) for an error
+     message. `Real.toString` is deliberately NOT used here: its output
+     differs between MLton and Poly/ML (e.g. "150" vs "150.0"), which would
+     make validation error messages non-deterministic across compilers.
+     Instead: fix six fractional digits, then trim trailing fractional
+     zeros (and a bare trailing '.') so whole numbers print as "150" and
+     e.g. 0.1 prints as "0.1" on both compilers. Negative zero is folded to
+     zero first so it never prints as "-0". *)
+  fun fmtBound m =
+      let
+        val m = if Real.== (m, 0.0) then 0.0 else m
+        val s = Real.fmt (StringCvt.FIX (SOME 6)) m
+        val n = String.size s
+        fun lastKeep i =
+            if i <= 0 then 0
+            else if String.sub (s, i) = #"0" then lastKeep (i - 1)
+            else if String.sub (s, i) = #"." then i - 1
+            else i
+      in String.substring (s, 0, lastKeep (n - 1) + 1) end
+
   (* Validate an instance against a schema, returning a list of errors.
      `defs` is the accumulated $defs table from enclosing schemas. *)
   fun validate schema instance =
@@ -590,7 +610,7 @@ struct
                   | SOME m =>
                       if Real.< (r, m)
                       then [{path = path,
-                             message = "minimum: " ^ Real.toString m}]
+                             message = "minimum: " ^ fmtBound m}]
                       else []
             val maxErr =
                 case maximum of
@@ -598,7 +618,7 @@ struct
                   | SOME m =>
                       if Real.> (r, m)
                       then [{path = path,
-                             message = "maximum: " ^ Real.toString m}]
+                             message = "maximum: " ^ fmtBound m}]
                       else []
             val eminErr =
                 case exclusiveMinimum of
@@ -606,7 +626,7 @@ struct
                   | SOME m =>
                       if Real.<= (r, m)
                       then [{path = path,
-                             message = "exclusiveMinimum: " ^ Real.toString m}]
+                             message = "exclusiveMinimum: " ^ fmtBound m}]
                       else []
             val emaxErr =
                 case exclusiveMaximum of
@@ -614,7 +634,7 @@ struct
                   | SOME m =>
                       if Real.>= (r, m)
                       then [{path = path,
-                             message = "exclusiveMaximum: " ^ Real.toString m}]
+                             message = "exclusiveMaximum: " ^ fmtBound m}]
                       else []
           in
             minErr @ maxErr @ eminErr @ emaxErr

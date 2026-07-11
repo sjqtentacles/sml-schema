@@ -81,6 +81,29 @@ val badErrors = case badInstance of
 (* badErrors = [{path = "", message = "missing required property: name"}] *)
 ```
 
+## Example
+
+`make example` builds and runs [`examples/demo.sml`](examples/demo.sml), which
+parses a "person" JSON Schema (`properties`/`required`/
+`additionalProperties`/`minimum`/`maximum`/`pattern`) and validates several
+JSON instances against it, then validates a standalone numeric schema
+(output is byte-identical under MLton and Poly/ML):
+
+```
+schema: validating instances against a "person" object schema
+  valid person: OK
+  missing required "age": FAIL -  missing required property: age
+  age above maximum: FAIL - /age maximum: 150
+  empty name (minLength): FAIL - /name minLength: 1 but got 0
+  unlisted property: FAIL - /extra not: sub-schema matched
+  malformed email (pattern): FAIL - /email pattern: "[a-z]+@[a-z]+" did not match
+
+schema: a numeric-only schema (0 <= x <= 100), validated standalone
+  50 in range: OK
+  -1 below minimum: FAIL
+  101 above maximum: FAIL
+```
+
 ## API summary
 
 | Function | Description |
