@@ -167,8 +167,9 @@ struct
           "{\"type\":\"string\",\"pattern\":\"[a-z]+\"}"
       val () = checkValid ("pattern matches lowercase",
                            patSch, "\"abc\"")
-      val () = checkInvalid ("pattern rejects digits",
-                             patSch, "\"ab1\"")
+      (* Patterns are not implicitly anchored (Validation 6.3.3). *)
+      val () = checkValid ("pattern matches part of the string",
+                           patSch, "\"ab1\"")
       val () = checkInvalid ("pattern rejects uppercase",
                              patSch, "\"ABC\"")
 
@@ -278,6 +279,186 @@ struct
                              "{\"const\":1700000000000}", "1700000000001")
       val () = checkValid ("enum accepts large integer member",
                            "{\"enum\":[1700000000000,\"x\"]}", "1700000000000")
+
+      (* Regression tests. `messagesOf` gives each error as "path|message". *)
+      fun messagesOf (schStr, inst) =
+          List.map (fn {path, message} => path ^ "|" ^ message)
+                   (Schema.validate (parseSchema schStr) inst)
+      fun checkErrors (name, expected, schStr, instStr) =
+          checkStringList name (expected, messagesOf (schStr, parseJsonStr instStr))
+      fun checkRejected (name, expected, schStr) =
+          checkString name
+            (expected, case Schema.fromJson (parseJsonStr schStr) of
+                           Ok _ => "Ok"
+                         | Err e => e)
+
+      val () = section "keywords apply together"
+
+      val () = checkErrors ("type beside not", ["|expected number"],
+                            "{\"type\":\"integer\",\"not\":{\"const\":0}}", "\"x\"")
+      val () = checkErrors ("not beside type", ["|not: sub-schema matched"],
+                            "{\"type\":\"integer\",\"not\":{\"const\":0}}", "0")
+      val () = checkErrors ("both hold", [],
+                            "{\"type\":\"integer\",\"not\":{\"const\":0}}", "1")
+      val () = checkErrors ("type beside enum", ["|expected string"],
+                            "{\"enum\":[1,\"a\"],\"type\":\"string\"}", "1")
+      val () = checkErrors ("allOf beside anyOf",
+                            ["|minimum: 3", "|anyOf: no sub-schema matched"],
+                            "{\"anyOf\":[{\"const\":5}],\"allOf\":[{\"minimum\":3}]}", "2")
+      val refSiblings =
+          "{\"$defs\":{\"a\":{\"type\":\"integer\"}},\"$ref\":\"#/$defs/a\",\"minimum\":5}"
+      val () = checkErrors ("$ref siblings apply", ["|minimum: 5"], refSiblings, "1")
+      val () = checkErrors ("$ref applies too", ["|expected number"], refSiblings, "\"x\"")
+
+      val () = section "type arrays and type-less keywords"
+
+      val nullable = "{\"type\":[\"string\",\"null\"],\"minLength\":2}"
+      val () = checkErrors ("type array rejects", ["|expected string or null"],
+                            nullable, "42")
+      val () = checkErrors ("type array accepts null", [], nullable, "null")
+      val () = checkErrors ("type array keeps siblings", ["|minLength: 2 but got 1"],
+                            nullable, "\"a\"")
+      val () = checkRejected ("unknown type", "type: unknown type strng",
+                              "{\"type\":\"strng\"}")
+      val () = checkRejected ("type of the wrong kind",
+                              "type: expected a string or an array", "{\"type\":5}")
+      val () = checkRejected ("empty type array", "type: empty array", "{\"type\":[]}")
+      val () = checkErrors ("minimum ignores a string", [], "{\"minimum\":5}", "\"abc\"")
+      val () = checkErrors ("minimum still applies to numbers", ["|minimum: 5"],
+                            "{\"minimum\":5}", "4")
+      val () = checkErrors ("maxLength ignores a number", [], "{\"maxLength\":0}", "7")
+      val () = checkErrors ("maxItems ignores an object", [], "{\"maxItems\":0}", "{\"a\":1}")
+      val () = checkErrors ("properties ignores a number", [], "{\"properties\":{}}", "5")
+      val () = checkErrors ("two type-less groups", ["|maxLength: 1 but got 2"],
+                            "{\"minimum\":5,\"maxLength\":1}", "\"ab\"")
+
+      val () = section "pattern: ECMA-262 search"
+
+      fun checkPattern (name, expected, pat, s) =
+          checkBool name
+            (expected, case Schema.fromJson (JObj [("pattern", JStr pat)]) of
+                           Ok sch => null (Schema.validate sch (JStr s))
+                         | Err e => raise Fail e)
+      val () = checkPattern ("anchored match", true, "^[a-z]+$", "abc")
+      val () = checkPattern ("anchored mismatch", false, "^[a-z]+$", "ab1")
+      val () = checkPattern ("anchors in alternatives", true, "^x|c$", "abc")
+      val () = checkPattern ("anchors in alternatives, neither", false, "^x|c$", "axcb")
+      val () = checkPattern ("repeated anchor", true, "^(^a|b)", "ab")
+      val () = checkPattern ("class escapes", true, "^\\d{2}-\\w+\\s?$", "07-a_9 ")
+      val () = checkPattern ("\\d is not the letter d", false, "\\d", "d")
+      val () = checkPattern ("escape inside a class", true, "^[\\d\\-\\]^]+$", "1-]^")
+      val () = checkPattern ("negated class", false, "[^\\w]", "a_1")
+      val () = checkPattern ("escaped dot", false, "^a\\.b$", "axb")
+      val () = checkPattern ("dot is one code point", true, "^.$", "\195\169")
+      val () = checkPattern ("class of non-ASCII letters", true,
+                             "^[\195\160-\195\191]$", "\195\169")
+      val () = checkPattern ("\\u escape", true, "^\\u00e9$", "\195\169")
+      val () = checkPattern ("group and lazy quantifier", true, "^(?:ab)+?$", "abab")
+      val () = checkPattern ("bounded quantifier", false, "^a{2,3}$", "aaaa")
+      fun checkBadPattern (name, expected, pat) =
+          checkString name
+            (expected, case Schema.fromJson (JObj [("pattern", JStr pat)]) of
+                           Ok _ => "Ok"
+                         | Err e => e)
+      val () = checkBadPattern ("malformed pattern", "pattern: missing )", "(")
+      val () = checkBadPattern ("lookahead is reported",
+                                "pattern: unsupported group (?", "(?=a)")
+      val () = checkBadPattern ("word boundary is reported",
+                                "pattern: unsupported escape \\b", "\\bfoo")
+
+      val () = section "$ref resolution"
+
+      val tree =
+          "{\"required\":[\"v\"],\"properties\":{\"kids\":{\"items\":{\"$ref\":\"#\"}}}}"
+      val () = checkErrors ("recursive # valid", [], tree,
+                            "{\"v\":1,\"kids\":[{\"v\":2,\"kids\":[]}]}")
+      val () = checkErrors ("recursive # invalid",
+                            ["/kids/1/kids/0|missing required property: v"], tree,
+                            "{\"v\":1,\"kids\":[{\"v\":2},{\"v\":3,\"kids\":[{}]}]}")
+      val () = checkErrors ("pointer to a property", ["/y|expected string"],
+                            "{\"properties\":{\"x\":{\"type\":\"string\"},\"y\":{\"$ref\":\"#/properties/x\"}}}",
+                            "{\"y\":1}")
+      val () = checkErrors ("pointer escapes", ["|expected string"],
+                            "{\"$defs\":{\"a/b~c d\":{\"type\":\"string\"}},\"$ref\":\"#/$defs/a~1b~0c%20d\"}",
+                            "1")
+      val () = checkErrors ("pointer into an array", ["/a|expected string"],
+                            "{\"allOf\":[true,{\"properties\":{\"b\":{\"type\":\"string\"}}}],\"properties\":{\"a\":{\"$ref\":\"#/allOf/1/properties/b\"}}}",
+                            "{\"a\":1}")
+      val () = checkErrors ("same name in nested $defs", ["|expected string"],
+                            "{\"$defs\":{\"A\":{\"type\":\"string\"},\"B\":{\"$defs\":{\"A\":{\"type\":\"null\"}},\"$ref\":\"#/$defs/A\"}},\"$ref\":\"#/$defs/B\"}",
+                            "1")
+      val () = checkRejected ("bare name is not a reference", "unresolved $ref: Foo",
+                              "{\"$defs\":{\"Foo\":{\"type\":\"string\"}},\"$ref\":\"Foo\"}")
+      val () = checkRejected ("unresolved $ref under not",
+                              "unresolved $ref: #/$defs/missing",
+                              "{\"not\":{\"$ref\":\"#/$defs/missing\"}}")
+      val () = checkErrors ("$ref inside const is data", [],
+                            "{\"const\":{\"$ref\":\"nope\"}}", "{\"$ref\":\"nope\"}")
+      val () = checkRejected ("self-reference", "cyclic $ref: #/$defs/a",
+                              "{\"$defs\":{\"a\":{\"$ref\":\"#/$defs/a\"}},\"$ref\":\"#/$defs/a\"}")
+      val () = checkRejected ("cycle through a combinator", "cyclic $ref: #",
+                              "{\"allOf\":[{\"$ref\":\"#\"}]}")
+      val () = checkInt "hand-built cycle ends"
+                 (1, List.length
+                       (Schema.validate
+                          (SAllOf [SDefs [("a", SRef "#/$defs/a")],
+                                   SRef "#/$defs/a"]) JNull))
+
+      val () = section "equality and numbers"
+
+      val () = checkErrors ("const ignores member order", [],
+                            "{\"const\":{\"a\":1,\"b\":[{\"c\":2,\"d\":3}]}}",
+                            "{\"b\":[{\"d\":3,\"c\":2}],\"a\":1}")
+      val () = checkErrors ("enum ignores member order", [],
+                            "{\"enum\":[{\"a\":1,\"b\":2}]}", "{\"b\":2,\"a\":1}")
+      val () = checkErrors ("const with a missing member", ["|const mismatch"],
+                            "{\"const\":{\"a\":1,\"b\":2}}", "{\"a\":1}")
+      val () = checkErrors ("const with an extra member", ["|const mismatch"],
+                            "{\"const\":{\"a\":1}}", "{\"a\":1,\"b\":2}")
+      val () = checkErrors ("array order still matters", ["|const mismatch"],
+                            "{\"const\":[1,2]}", "[2,1]")
+      val () = checkErrors ("1.0 is an integer", [], "{\"type\":\"integer\"}", "1.0")
+      val () = checkErrors ("1e2 is an integer", [], "{\"type\":\"integer\"}", "1e2")
+      val () = checkErrors ("1e300 is an integer", [], "{\"type\":\"integer\"}", "1e300")
+      val () = checkErrors ("1.5 is not", ["|expected integer"],
+                            "{\"type\":\"integer\"}", "1.5")
+      val () = checkErrors ("bound above 2^53", ["|maximum: 9007199254740992"],
+                            "{\"type\":\"integer\",\"maximum\":9007199254740992}",
+                            "9007199254740993")
+      val odd = "{\"maximum\":9007199254740993}"   (* 2^53 + 1: no such real *)
+      val () = checkErrors ("bound no real equals, at it", [], odd, "9007199254740993")
+      val () = checkErrors ("bound no real equals, past it",
+                            ["|maximum: 9007199254740993"], odd, "9007199254740994")
+      val () = checkErrors ("integer const is not the nearest real", ["|const mismatch"],
+                            "{\"const\":9007199254740993}", "9007199254740992.0")
+      val () = checkErrors ("integer const equals a real", [], "{\"const\":2}", "2.0")
+      val () = checkErrors ("negative bound", ["|minimum: -1"],
+                            "{\"type\":\"number\",\"minimum\":-1}", "-2")
+      val () = checkErrors ("small bound", ["|minimum: 1e-7"],
+                            "{\"type\":\"number\",\"minimum\":0.0000001}", "0")
+      val () = checkErrors ("fractional bound", ["|maximum: -0.1"],
+                            "{\"maximum\":-0.1}", "0")
+
+      val () = section "lengths and counts"
+
+      val () = checkStringList "maxLength counts code points"
+                 ([], messagesOf ("{\"type\":\"string\",\"maxLength\":1}", JStr "\195\169"))
+      val () = checkStringList "minLength counts code points"
+                 (["|minLength: 2 but got 1"],
+                  messagesOf ("{\"type\":\"string\",\"minLength\":2}",
+                              JStr "\240\159\152\128"))
+      val () = checkErrors ("huge real count", ["|minItems: 2147483647 but got 0"],
+                            "{\"type\":\"array\",\"minItems\":1e30}", "[]")
+      val () = checkErrors ("count past 2^31", ["|minItems: 2147483647 but got 0"],
+                            "{\"type\":\"array\",\"minItems\":3000000000}", "[]")
+      val () = checkErrors ("count past 2^63", [],
+                            "{\"type\":\"array\",\"maxItems\":30000000000000000000}", "[1]")
+      val () = checkRejected ("negative count",
+                              "maxItems: expected a non-negative integer",
+                              "{\"type\":\"array\",\"maxItems\":-1}")
+      val () = checkRejected ("fractional count",
+                              "minLength: expected a non-negative integer",
+                              "{\"type\":\"string\",\"minLength\":1.5}")
     in
       ()
     end
