@@ -45,7 +45,7 @@ AST and parser) and [`sml-rederiv`](https://github.com/sjqtentacles/sml-rederiv)
 ## Status
 
 Working and tested. The parser and validator cover all the keywords listed
-above, exercised by a test suite of 154 assertions spanning type validation,
+above, exercised by a test suite of 157 assertions spanning type validation,
 object/array constraints, numeric bounds, pattern matching, enum/const,
 combinators, local `$ref`/`$defs` resolution, and large integers. Integer
 JSON values carry an arbitrary-precision `IntInf.int` (via the vendored
