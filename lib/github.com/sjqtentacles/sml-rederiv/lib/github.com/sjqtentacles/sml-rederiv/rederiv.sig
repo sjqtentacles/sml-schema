@@ -23,7 +23,8 @@ sig
   val eps     : re                 (* matches only the empty string         *)
   val chr     : char -> re         (* matches exactly that character        *)
   val anychar : re                 (* matches any single character          *)
-  val charSet : (char -> bool) -> re  (* matches any char passing the test  *)
+  val charSet : (char -> bool) -> re  (* matches any char passing the test;
+                                         the test is run on every char here *)
   val alt     : re * re -> re      (* union, the | operator             *)
   val cat     : re * re -> re      (* concatenation                     *)
   val star    : re -> re           (* Kleene star                       *)
@@ -54,7 +55,8 @@ sig
 
        A '{' that is not a well-formed quantifier (e.g. "{", "{x}",
        "{}", "{,}") is treated as a LITERAL '{' character. A well-formed
-       but empty range with m > n (e.g. "{2,1}") raises `Syntax`.
+       but empty range with m > n (e.g. "{2,1}") raises `Syntax`,
+       and so does a count above 1000000.
 
      Raises `Syntax` on malformed input. *)
   val compile : string -> re
