@@ -470,6 +470,19 @@ struct
       val () = checkErrors ("fractional bound", ["|maximum: -0.1"],
                             "{\"maximum\":-0.1}", "0")
 
+      (* Poly/ML 5.9.2 converts odd integers from 2^52 to 2^53 off by one, and
+         reads some decimals of powers of two as half their value. *)
+      val () = checkErrors ("largest safe integer as a bound", ["|maximum: 9007199254740991"],
+                            "{\"maximum\":9007199254740991.0}", "9007199254740993")
+      val () = checkErrors ("integer equal to a large real", [],
+                            "{\"const\":9007199254740991.0}", "9007199254740991")
+      val () = checkStringList "bound that is a power of two"
+                 (["|minimum: 2.220446049250313e-16"],
+                  case Schema.fromJson (JObj [("minimum", JReal (Math.pow (2.0, ~52.0)))]) of
+                      Ok sch => List.map (fn {path, message} => path ^ "|" ^ message)
+                                         (Schema.validate sch (JInt 0))
+                    | Err e => [e])
+
       val () = section "lengths and counts"
 
       val () = checkStringList "maxLength counts code points"

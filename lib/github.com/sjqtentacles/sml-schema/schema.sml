@@ -54,8 +54,9 @@ struct
           SOME (_, v) => SOME v
         | NONE => NONE
 
-  (* Round-free conversion of an integral real. *)
-  val integralToLarge = Real.toLargeInt IEEEReal.TO_NEAREST
+  (* Round-free conversion of an integral real. (TO_ZERO: under TO_NEAREST,
+     Poly/ML 5.9.2 is off by one on odd integers from 2^52 to 2^53.) *)
+  val integralToLarge = Real.toLargeInt IEEEReal.TO_ZERO
 
   fun isIntegral r = Real.isFinite r andalso Real.== (r, Real.realTrunc r)
 
@@ -890,6 +891,30 @@ struct
         | JReal _ => true
         | _ => false
 
+  (* Real.fromString, but right on Poly/ML 5.9.2 for arm64 too: that returns
+     half the value of many decimals that round to a power of two, such as
+     2.220446049250313E~16 or 9223372036854775808.0. Text cut to 3 significant
+     digits is not misread and is at most 1% low, which is enough to tell. Where
+     Real.fromString is right this changes nothing. *)
+  fun realFromString s =
+    case Real.fromString s of
+      NONE => NONE
+    | SOME r =>
+        if not (Real.== (Real.abs (#man (Real.toManExp r)), 0.5)) then SOME r
+        else
+          let
+            fun cut (_, []) = []
+              | cut (n, c :: cs) =
+                  if c = #"e" orelse c = #"E" then c :: cs
+                  else if not (Char.isDigit c) orelse (n = 0 andalso c = #"0")
+                  then c :: cut (n, cs)
+                  else (if n < 3 then c else #"0") :: cut (n + 1, cs)
+          in
+            case Real.fromString (String.implode (cut (0, String.explode s))) of
+              SOME low => if Real.abs low > 1.5 * Real.abs r then SOME (2.0 * r) else SOME r
+            | NONE => SOME r
+          end
+
   (* Format a bound value (from `minimum`/`maximum`/etc) for an error
      message. `Real.toString` is deliberately NOT used here: its output
      differs between MLton and Poly/ML (e.g. "150" vs "150.0"), which would
@@ -909,7 +934,7 @@ struct
               let val s = Real.fmt (style (SOME digits)) m
               in
                 if digits >= 24 then s
-                else case Real.fromString s of
+                else case realFromString s of
                          SOME r => if Real.== (r, m) then s else try (digits + 1)
                        | NONE => try (digits + 1)
               end
