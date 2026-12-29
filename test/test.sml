@@ -313,8 +313,10 @@ struct
       val () = section "type arrays and type-less keywords"
 
       val nullable = "{\"type\":[\"string\",\"null\"],\"minLength\":2}"
-      val () = checkErrors ("type array rejects", ["|expected string or null"],
+      val () = checkErrors ("type array rejects", ["|anyOf: no sub-schema matched"],
                             nullable, "42")
+      val () = checkErrors ("type array of one", ["|expected string"],
+                            "{\"type\":[\"string\"]}", "42")
       val () = checkErrors ("type array accepts null", [], nullable, "null")
       val () = checkErrors ("type array keeps siblings", ["|minLength: 2 but got 1"],
                             nullable, "\"a\"")
@@ -331,6 +333,10 @@ struct
       val () = checkErrors ("properties ignores a number", [], "{\"properties\":{}}", "5")
       val () = checkErrors ("two type-less groups", ["|maxLength: 1 but got 2"],
                             "{\"minimum\":5,\"maxLength\":1}", "\"ab\"")
+      val () = checkErrors ("type-less keywords report the inner error",
+                            ["/a/b|minimum: 5"],
+                            "{\"properties\":{\"a\":{\"properties\":{\"b\":{\"minimum\":5}}}}}",
+                            "{\"a\":{\"b\":4}}")
 
       val () = section "pattern: ECMA-262 search"
 
@@ -398,6 +404,13 @@ struct
                               "{\"$defs\":{\"a\":{\"$ref\":\"#/$defs/a\"}},\"$ref\":\"#/$defs/a\"}")
       val () = checkRejected ("cycle through a combinator", "cyclic $ref: #",
                               "{\"allOf\":[{\"$ref\":\"#\"}]}")
+      val () = checkErrors ("$def named like a reference", ["|expected string"],
+                            "{\"$defs\":{\"a\":{\"type\":\"string\"},\"#/$defs/a\":{\"type\":\"null\"}},\"$ref\":\"#/$defs/a\"}",
+                            "null")
+      val () = checkInt "hand-built reference by bare name"
+                 (0, List.length
+                       (Schema.validate
+                          (SAllOf [SDefs [("a", SNull)], SRef "a"]) JNull))
       val () = checkInt "hand-built cycle ends"
                  (1, List.length
                        (Schema.validate
@@ -429,6 +442,24 @@ struct
       val () = checkErrors ("bound no real equals, at it", [], odd, "9007199254740993")
       val () = checkErrors ("bound no real equals, past it",
                             ["|maximum: 9007199254740993"], odd, "9007199254740994")
+      val () = checkErrors ("type beside a bound no real equals", ["|expected integer"],
+                            "{\"type\":\"integer\",\"maximum\":9007199254740993}", "0.5")
+      val int64 =
+          "{\"type\":\"integer\",\"minimum\":-9223372036854775808,\"maximum\":9223372036854775807}"
+      val () = checkErrors ("int64 maximum", [], int64, "9223372036854775807")
+      val () = checkErrors ("past the int64 maximum", ["|maximum: 9223372036854775807"],
+                            int64, "9223372036854775808")
+      val () = checkErrors ("int64 minimum", [], int64, "-9223372036854775808")
+      val () = checkErrors ("past the int64 minimum", ["|minimum: -9223372036854775808"],
+                            int64, "-9223372036854775809")
+      val () = checkErrors ("exclusive bound no real equals",
+                            ["|exclusiveMinimum: 9007199254740993"],
+                            "{\"exclusiveMinimum\":9007199254740993}", "9007199254740993")
+      val () = checkBool "a bound no real equals stays in the SNumber"
+                 (true, case Schema.fromJson (parseJsonStr int64) of
+                            Ok (SAllOf [SNumber {maximum = SOME m, ...}, SDefs _]) =>
+                              Real.abs (m / 9.223372036854E18 - 1.0) < 1E~6
+                          | _ => false)
       val () = checkErrors ("integer const is not the nearest real", ["|const mismatch"],
                             "{\"const\":9007199254740993}", "9007199254740992.0")
       val () = checkErrors ("integer const equals a real", [], "{\"const\":2}", "2.0")

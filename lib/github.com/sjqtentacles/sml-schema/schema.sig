@@ -24,16 +24,20 @@
      - `SRef` -- `{"$ref": "#/$defs/..."}` (local reference resolution)
      - `SAllOf`, `SAnyOf`, `SOneOf`, `SNot` -- combinators
      - `SDefs` -- `{"$defs": {...}}` (named sub-schemas for $ref)
-     - `SType` -- `{type: ["string", "null"]}`
-     - `SIfType` -- keywords written without the matching `type`: they apply
-        to instances of that type and accept every other instance
-     - `SIntBounds` -- integer bounds that no `real` represents exactly;
-        ignores non-numbers
 
    All keywords of a schema object apply together: when they need more than
    one of these constructors, the parser conjoins the parts with `SAllOf`.
    `SObject`, `SArray`, `SString` and `SNumber` themselves reject an instance
-   of another type.
+   of another type, so three schemas need more than one constructor:
+
+     - `{type: ["string", "null"]}` is `SAnyOf` of one schema per type;
+     - keywords without the matching `type` accept every instance of another
+       type, so `{minLength: 2}` is `SAnyOf [SNot any-string, SString ...]`.
+       Its errors are those of the last part;
+     - an integer bound that no `real` equals is rounded in the `SNumber` and
+       kept exactly beside it: `SAllOf [SNumber ..., SDefs exact]`, where
+       `exact` maps the keyword to `SConst` of the integer. `validate` uses
+       the exact one.
 
    Each constructor carries the relevant keyword fields as a record. Fields
    not present in the source schema default to "no constraint" (e.g.
@@ -52,8 +56,9 @@
    where `table` maps the text of each reference to its target.
 
    `pattern` is an ECMA-262 regular expression, searched for anywhere in the
-   string (use `^` and `$` to anchor it). Lookaround, backreferences, `\b`,
-   `\B` and `\p` are not supported.
+   string: `[a-z]+` accepts "ab1", `^[a-z]+$` does not. (Earlier versions
+   matched the whole string and took `^` and `$` literally.) Lookaround,
+   backreferences, `\b`, `\B` and `\p` are not supported.
 
    Validator
    ---------
@@ -107,13 +112,6 @@ sig
     | STrue                                       (* {} -- accepts anything *)
     | SConst of Json.json                         (* const *)
     | SEnum of Json.json list                     (* enum *)
-    | SType of string list                        (* type: ["string", ...] *)
-    | SIfType of string * schema                  (* only for this type *)
-    | SIntBounds of { minimum : IntInf.int option (* bounds no real equals *)
-                    , maximum : IntInf.int option
-                    , exclusiveMinimum : IntInf.int option
-                    , exclusiveMaximum : IntInf.int option
-                    }
 
   (* A validation error: the path into the instance (JSON Pointer style)
      and a human-readable message. *)

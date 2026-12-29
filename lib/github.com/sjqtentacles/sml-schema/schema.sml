@@ -36,13 +36,6 @@ struct
     | STrue
     | SConst of Json.json
     | SEnum of Json.json list
-    | SType of string list
-    | SIfType of string * schema
-    | SIntBounds of { minimum : IntInf.int option
-                    , maximum : IntInf.int option
-                    , exclusiveMinimum : IntInf.int option
-                    , exclusiveMaximum : IntInf.int option
-                    }
 
   type error = {path : string, message : string}
 
@@ -55,9 +48,6 @@ struct
   (* ======================================================================
    * Helpers for reading JSON values
    * ====================================================================== *)
-
-  val typeNames = ["null", "boolean", "integer", "number", "string", "array",
-                   "object"]
 
   fun lookup (kvs : (string * json) list, key) : json option =
       case List.find (fn (k, _) => k = key) kvs of
@@ -84,6 +74,15 @@ struct
         if n < 0 then bad ()
         else IntInf.toInt (IntInf.min (n, 2147483647))
       end
+
+  (* Equality of JSON numbers: an integer is never rounded to a real. *)
+  fun numEq (a, b) =
+      case (a, b) of
+          (JInt x, JInt y) => x = y
+        | (JReal x, JReal y) => Real.== (x, y)
+        | (JInt x, JReal y) => isIntegral y andalso integralToLarge y = x
+        | (JReal _, JInt _) => numEq (b, a)
+        | _ => false
 
   (* Coerce a JSON value to a real, or raise Fail. JInt is an arbitrary-
      precision IntInf.int, so convert with Real.fromLargeInt. *)
@@ -501,7 +500,6 @@ struct
         | SAnyOf ss => List.concat (List.map inPlaceRefs ss)
         | SOneOf ss => List.concat (List.map inPlaceRefs ss)
         | SNot s' => inPlaceRefs s'
-        | SIfType (_, s') => inPlaceRefs s'
         | _ => []
 
   (* Every reference anywhere in `s`. *)
@@ -520,7 +518,6 @@ struct
           | SAnyOf ss => many ss
           | SOneOf ss => many ss
           | SNot s' => allRefs s'
-          | SIfType (_, s') => allRefs s'
           | SDefs kvs => many (List.map #2 kvs)
           | _ => []
       end
@@ -604,6 +601,26 @@ struct
           SOME (_, s) => SOME s
         | NONE => NONE
 
+  (* The schema for `{"type": name}` alone. *)
+  fun bareType name =
+      let
+        fun number integerOnly =
+            SNumber {minimum = NONE, maximum = NONE, exclusiveMinimum = NONE,
+                     exclusiveMaximum = NONE, integerOnly = integerOnly}
+      in
+        case name of
+            "object" => SObject {properties = [], required = [],
+                                 additionalProperties = NONE}
+          | "array" => SArray {items = NONE, prefixItems = [], minItems = 0,
+                               maxItems = ~1}
+          | "string" => SString {minLength = 0, maxLength = ~1, pattern = NONE}
+          | "number" => number false
+          | "integer" => number true
+          | "boolean" => SBool
+          | "null" => SNull
+          | _ => raise Fail ("type: unknown type " ^ name)
+      end
+
   (* Parse a schema from a JSON value. Each `$ref` in it is resolved against
      the whole document here, while that is at hand: if there are any, the
      result is `SAllOf [SDefs table, s]`, where `table` maps the text of every
@@ -672,12 +689,12 @@ struct
   (* Parse `type` and the keywords that constrain one type of instance.
      SObject, SArray, SString and SNumber also check the type, so the group
      that belongs to `type` needs no other node; any other group applies only
-     to instances of its own type and is guarded by SIfType. *)
+     to instances of its own type, so it becomes "not that type, or s". *)
   and parseTyped kvs =
       let
         fun group (ty, keys, parse) =
             if List.exists (fn k => Option.isSome (lookup (kvs, k))) keys
-            then List.map (fn s => SIfType (ty, s)) (parse kvs)
+            then [SAnyOf [SNot (bareType ty), parse kvs]]
             else []
         fun groups except =
             List.concat
@@ -686,34 +703,33 @@ struct
                               "exclusiveMaximum"],
                    fn kvs => parseNumberSchema (kvs, false)),
                   ("string", ["minLength", "maxLength", "pattern"],
-                   fn kvs => [parseStringSchema kvs]),
+                   parseStringSchema),
                   ("array", ["items", "prefixItems", "minItems", "maxItems"],
-                   fn kvs => [parseArraySchema kvs]),
+                   parseArraySchema),
                   ("object", ["properties", "required", "additionalProperties"],
-                   fn kvs => [parseObjectSchema' kvs])])
-        fun checkName name =
-            if List.exists (fn n => n = name) typeNames then name
-            else raise Fail ("type: unknown type " ^ name)
+                   parseObjectSchema')])
         fun typeArray ([], []) = raise Fail "type: empty array"
-          | typeArray ([], acc) = List.rev acc
+          | typeArray ([], acc) = List.rev (List.map bareType acc)
           | typeArray (JStr name :: rest, acc) =
               if List.exists (fn n => n = name) acc
               then raise Fail ("type: repeated type " ^ name)
-              else typeArray (rest, checkName name :: acc)
+              else typeArray (rest, name :: acc)
           | typeArray _ = raise Fail "type: expected a string"
       in
         case lookup (kvs, "type") of
             NONE => groups ""
           | SOME (JStr name) =>
-              (case checkName name of
+              (case name of
                    "object" => parseObjectSchema' kvs :: groups "object"
                  | "array" => parseArraySchema kvs :: groups "array"
                  | "string" => parseStringSchema kvs :: groups "string"
-                 | "number" => parseNumberSchema (kvs, false) @ groups "number"
-                 | "integer" => parseNumberSchema (kvs, true) @ groups "number"
-                 | "boolean" => SBool :: groups ""
-                 | _ => SNull :: groups "")
-          | SOME (JArr names) => SType (typeArray (names, [])) :: groups ""
+                 | "number" => parseNumberSchema (kvs, false) :: groups "number"
+                 | "integer" => parseNumberSchema (kvs, true) :: groups "number"
+                 | _ => bareType name :: groups "")
+          | SOME (JArr names) =>
+              (case typeArray (names, []) of
+                   [s] => s
+                 | ss => SAnyOf ss) :: groups ""
           | SOME _ => raise Fail "type: expected a string or an array"
       end
 
@@ -789,56 +805,38 @@ struct
                 }
       end
 
-  (* An SNumber, and an SIntBounds for the bounds that no real equals. *)
+  (* An SNumber. An integer bound that no real equals is rounded in it, and
+     kept exactly in a table beside it: SAllOf [SNumber ..., SDefs exact],
+     where `exact` maps the keyword to SConst of the integer. *)
   and parseNumberSchema (kvs, integerOnly) =
       let
-        fun bound key =
+        fun bound key = Option.map asReal (lookup (kvs, key))
+        fun inexact key =
             case lookup (kvs, key) of
-                NONE => (NONE, NONE)
-              | SOME v =>
-                  let val r = asReal v
-                  in
-                    case v of
-                        JInt n =>
-                          if Real.isFinite r andalso integralToLarge r = n
-                          then (SOME r, NONE)
-                          else (NONE, SOME n)
-                      | _ => (SOME r, NONE)
-                  end
-        val (minimum, bigMin) = bound "minimum"
-        val (maximum, bigMax) = bound "maximum"
-        val (exclusiveMinimum, bigExMin) = bound "exclusiveMinimum"
-        val (exclusiveMaximum, bigExMax) = bound "exclusiveMaximum"
+                SOME (v as JInt n) =>
+                  if numEq (v, JReal (Real.fromLargeInt n)) then NONE
+                  else SOME (key, SConst v)
+              | _ => NONE
+        val number =
+            SNumber { minimum = bound "minimum"
+                    , maximum = bound "maximum"
+                    , exclusiveMinimum = bound "exclusiveMinimum"
+                    , exclusiveMaximum = bound "exclusiveMaximum"
+                    , integerOnly = integerOnly
+                    }
       in
-        SNumber { minimum = minimum
-                , maximum = maximum
-                , exclusiveMinimum = exclusiveMinimum
-                , exclusiveMaximum = exclusiveMaximum
-                , integerOnly = integerOnly
-                }
-        :: (if List.exists Option.isSome [bigMin, bigMax, bigExMin, bigExMax]
-            then [SIntBounds { minimum = bigMin
-                             , maximum = bigMax
-                             , exclusiveMinimum = bigExMin
-                             , exclusiveMaximum = bigExMax
-                             }]
-            else [])
+        case List.mapPartial inexact ["minimum", "maximum", "exclusiveMinimum",
+                                      "exclusiveMaximum"] of
+            [] => number
+          | exact => SAllOf [number, SDefs exact]
       end
 
   (* ======================================================================
    * Validator
    * ====================================================================== *)
 
-  (* Exact comparison of JSON numbers: an integer is never rounded to a real.
+  (* Exact order of JSON numbers: an integer is never rounded to a real.
      Infinite reals (possible only in a hand-built value) sort at the ends. *)
-  fun numEq (a, b) =
-      case (a, b) of
-          (JInt x, JInt y) => x = y
-        | (JReal x, JReal y) => Real.== (x, y)
-        | (JInt x, JReal y) => isIntegral y andalso integralToLarge y = x
-        | (JReal _, JInt _) => numEq (b, a)
-        | _ => false
-
   fun numLess (a, b) =
       case (a, b) of
           (JInt x, JInt y) => x < y
@@ -868,16 +866,15 @@ struct
             andalso List.all (fn (k, _) => Option.isSome (lookup (xs, k))) ys
         | _ => numEq (a, b)
 
-  (* JSON type name of a value. *)
-  fun typeName v =
-      case v of
-          JNull => "null"
-        | JBool _ => "boolean"
-        | JInt _ => "integer"
-        | JReal _ => "number"
-        | JStr _ => "string"
-        | JArr _ => "array"
-        | JObj _ => "object"
+  (* Is this one of the schemas `bareType` makes? *)
+  fun isBareType s =
+      case s of
+          SObject {properties = [], required = [], additionalProperties = NONE} => true
+        | SArray {items = NONE, prefixItems = [], minItems = 0, maxItems = ~1} => true
+        | SString {minLength = 0, maxLength = ~1, pattern = NONE} => true
+        | SNumber {minimum = NONE, maximum = NONE, exclusiveMinimum = NONE,
+                   exclusiveMaximum = NONE, ...} => true
+        | _ => false
 
   (* Is a JSON number an integer? 2020-12 counts any number with a zero
      fractional part, however it is written. *)
@@ -887,12 +884,11 @@ struct
         | JReal r => isIntegral r
         | _ => false
 
-  (* Is a value of the named type? An integer is also a number. *)
-  fun hasType (v, name) =
-      case name of
-          "integer" => isInteger v
-        | "number" => (case v of JInt _ => true | JReal _ => true | _ => false)
-        | _ => typeName v = name
+  fun isNumber v =
+      case v of
+          JInt _ => true
+        | JReal _ => true
+        | _ => false
 
   (* Format a bound value (from `minimum`/`maximum`/etc) for an error
      message. `Real.toString` is deliberately NOT used here: its output
@@ -948,7 +944,6 @@ struct
               | SAnyOf ss => List.foldl (fn (s', a) => collectDefs (s', a)) acc ss
               | SOneOf ss => List.foldl (fn (s', a) => collectDefs (s', a)) acc ss
               | SNot s' => collectDefs (s', acc)
-              | SIfType (_, s') => collectDefs (s', acc)
               | _ => acc
 
         val defs = collectDefs (schema, [])
@@ -959,8 +954,9 @@ struct
             Pattern.search
               (Pattern.compile pat handle Fail msg => raise Schema msg) s
 
-        (* Resolve a $ref: first in the tables that fromJson made, innermost
-           first, then (in a hand-built schema) `#/$defs/Foo` by name. *)
+        (* Resolve a $ref: first in the tables that fromJson made, outermost
+           first (a $def may have a name that looks like a reference), then,
+           in a hand-built schema, `#/$defs/Foo` or `Foo` by name. *)
         fun resolveRef (tables, refStr) =
             case tables of
                 table :: rest =>
@@ -968,9 +964,9 @@ struct
                        NONE => resolveRef (rest, refStr)
                      | found => found)
               | [] =>
-                  if String.isPrefix "#/$defs/" refStr
-                  then lookup' (defs, String.extract (refStr, 8, NONE))
-                  else NONE
+                  lookup' (defs, if String.isPrefix "#/$defs/" refStr
+                                 then String.extract (refStr, 8, NONE)
+                                 else refStr)
 
         (* The reference table among the members of an SAllOf, if any. *)
         fun refTable ss =
@@ -1010,19 +1006,23 @@ struct
                          SOME s' => go (tables, refStr :: seen) (path, s', instance)
                        | NONE => [{path = path,
                                    message = "unresolved $ref: " ^ refStr}])
+              | SAllOf [SNumber bounds, SDefs exact] =>
+                  validateNumber (path, bounds, exact, instance)
               | SAllOf ss =>
                   let
                     val env = case refTable ss of
-                                  SOME table => (table :: tables, [])
+                                  SOME table => (tables @ [table], [])
                                 | NONE => env
                   in
                     List.concat (List.map (fn s' => go env (path, s', instance)) ss)
                   end
-              | SAnyOf ss =>
-                  if List.exists (fn s' => null (go env (path, s', instance))) ss
-                  then []
-                  else [{path = path,
-                         message = "anyOf: no sub-schema matched"}]
+              | SAnyOf [SNot t, s'] =>
+                  (* how fromJson writes "if t then s'": report what s' says *)
+                  if isBareType t
+                  then if null (go env (path, t, instance))
+                       then go env (path, s', instance) else []
+                  else anyOf env (path, [SNot t, s'], instance)
+              | SAnyOf ss => anyOf env (path, ss, instance)
               | SOneOf ss =>
                   let
                     val matches = List.filter (fn s' => null (go env (path, s', instance))) ss
@@ -1040,21 +1040,6 @@ struct
                     [{path = path, message = "not: sub-schema matched"}]
                   else
                     []  (* inner schema failed -> not passes *)
-              | SType names =>
-                  if List.exists (fn name => hasType (instance, name)) names
-                  then []
-                  else [{path = path,
-                         message = "expected " ^ String.concatWith " or " names}]
-              | SIfType (name, s') =>
-                  if hasType (instance, name) then go env (path, s', instance)
-                  else []
-              | SIntBounds {minimum, maximum, exclusiveMinimum,
-                            exclusiveMaximum} =>
-                  if hasType (instance, "number")
-                  then checkNumBounds (path, intBound minimum, intBound maximum,
-                                       intBound exclusiveMinimum,
-                                       intBound exclusiveMaximum, instance)
-                  else []
               | SDefs _ => []  (* $defs alone imposes no constraints *)
               | SObject {properties, required, additionalProperties} =>
                   validateObject tables (path, properties, required,
@@ -1064,11 +1049,12 @@ struct
                                  instance)
               | SString {minLength, maxLength, pattern} =>
                   validateString (path, minLength, maxLength, pattern, instance)
-              | SNumber {minimum, maximum, exclusiveMinimum,
-                         exclusiveMaximum, integerOnly} =>
-                  validateNumber (path, minimum, maximum,
-                                  exclusiveMinimum, exclusiveMaximum,
-                                  integerOnly, instance)
+              | SNumber bounds => validateNumber (path, bounds, [], instance)
+
+        and anyOf env (path, ss, instance) =
+            if List.exists (fn s' => null (go env (path, s', instance))) ss
+            then []
+            else [{path = path, message = "anyOf: no sub-schema matched"}]
 
         and validateObject tables (path, properties, required, additionalProperties, instance) =
           let val env = (tables, []) in
@@ -1198,20 +1184,32 @@ struct
                   end
               | _ => [{path = path, message = "expected string"}]
 
-        and validateNumber (path, minimum, maximum, exclusiveMinimum,
-                            exclusiveMaximum, integerOnly, instance) =
-            if not (hasType (instance, "number"))
+        (* `exact` holds the bounds that are rounded in the SNumber. *)
+        and validateNumber (path, {minimum, maximum, exclusiveMinimum,
+                                   exclusiveMaximum, integerOnly},
+                            exact, instance) =
+            if not (isNumber instance)
             then [{path = path, message = "expected number"}]
             else if integerOnly andalso not (isInteger instance)
             then [{path = path, message = "expected integer"}]
-            else checkNumBounds (path, realBound minimum, realBound maximum,
-                                 realBound exclusiveMinimum,
-                                 realBound exclusiveMaximum, instance)
-
-        (* A bound as a JSON number and its text. *)
-        and realBound bound = Option.map (fn m => (JReal m, fmtBound m)) bound
-        and intBound bound =
-            Option.map (fn n => (JInt n, jsonSign (IntInf.toString n))) bound
+            else
+              let
+                (* A bound as a JSON number and its text. *)
+                fun bound (_, NONE) = NONE
+                  | bound (keyword, SOME m) =
+                      case lookup' (exact, keyword) of
+                          SOME (SConst (JInt n)) =>
+                            if Real.== (Real.fromLargeInt n, m)
+                            then SOME (JInt n, jsonSign (IntInf.toString n))
+                            else SOME (JReal m, fmtBound m)
+                        | _ => SOME (JReal m, fmtBound m)
+              in
+                checkNumBounds (path, bound ("minimum", minimum),
+                                bound ("maximum", maximum),
+                                bound ("exclusiveMinimum", exclusiveMinimum),
+                                bound ("exclusiveMaximum", exclusiveMaximum),
+                                instance)
+              end
 
         and checkNumBounds (path, minimum, maximum, exclusiveMinimum,
                             exclusiveMaximum, instance) =
