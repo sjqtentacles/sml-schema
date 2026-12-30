@@ -17,7 +17,7 @@ struct
   datatype re =
       Empty                       (* {} : matches nothing *)
     | Eps                         (* {""} : matches the empty string *)
-    | Pred of string * (char -> bool)  (* a labelled char predicate *)
+    | Pred of string * (char -> bool)  (* a label naming the accepted set, and its test *)
     | Alt of re * re
     | Cat of re * re
     | Star of re
@@ -25,7 +25,8 @@ struct
   exception Syntax of string
 
   (* A total order on re, used to canonicalise Alt. Predicates are ordered by
-     their label so structurally-identical classes collapse. *)
+     their label, which depends only on the set of characters they accept, so
+     two classes collapse exactly when they are the same set. *)
   fun tag Empty = 0 | tag Eps = 1 | tag (Pred _) = 2
     | tag (Alt _) = 3 | tag (Cat _) = 4 | tag (Star _) = 5
 
@@ -45,9 +46,30 @@ struct
 
   val empty = Empty
   val eps = Eps
+  val allChars = List.tabulate (Char.maxOrd + 1, Char.chr)
+
+  (* The label of a set: its character if it has just one, otherwise a bitmap of
+     8 characters to the byte, short because matching compares labels often. *)
+  fun label [c] = String.str c
+    | label cs =
+        let
+          val bits = Array.array ((Char.maxOrd + 8) div 8, 0w0 : Word8.word)
+          fun set c =
+              let val k = Char.ord c
+                  val i = k div 8
+              in Array.update (bits, i,
+                   Word8.orb (Array.sub (bits, i),
+                              Word8.<< (0w1, Word.fromInt (k mod 8))))
+              end
+          val () = List.app set cs
+        in
+          CharVector.tabulate (Array.length bits, fn i =>
+            Char.chr (Word8.toInt (Array.sub (bits, i))))
+        end
+
+  fun charSet pred = Pred (label (List.filter pred allChars), pred)
   fun chr c = Pred (String.str c, fn x => x = c)
-  val anychar = Pred (".", fn _ => true)
-  fun charSet pred = Pred ("[set]", pred)
+  val anychar = charSet (fn _ => true)
 
   (* alt: keep alternations as a flattened, sorted, duplicate-free right-leaning
      chain. This realises the ACI laws (associativity, commutativity,
@@ -106,6 +128,10 @@ struct
       in cat (repeatExactly (r, m), opts (n - m)) end
 
   fun repeatAtLeast (r, m) = cat (repeatExactly (r, m), star r)
+
+  (* Largest count accepted in a quantifier; each count becomes that many
+     nodes, so it has to be bounded. *)
+  val maxCount = 1000000
 
   (* ---- nullable & derivative ---- *)
 
@@ -208,7 +234,9 @@ struct
              SOME (m, SOME (SOME n), k) for "{m,n}" (between m and n)
            where k is the index just past the closing '}'. Returns NONE when
            the text is not a well-formed quantifier, so the caller can treat
-           the '{' as a literal character. *)
+           the '{' as a literal character. Counts stop growing just above
+           maxCount, so they cannot overflow; a quantifier with one that large
+           raises Syntax. *)
         and parseBrace i =
             let
               fun digits (j, acc, seen) =
@@ -216,24 +244,29 @@ struct
                       SOME c =>
                         if Char.isDigit c
                         then digits (j + 1,
-                                     acc * 10 + (Char.ord c - Char.ord #"0"),
+                                     Int.min (maxCount + 1,
+                                              acc * 10 + (Char.ord c - Char.ord #"0")),
                                      true)
                         else (j, acc, seen)
                     | NONE => (j, acc, seen)
+              fun bounded k =
+                  if k > maxCount then raise Syntax "quantifier count too large"
+                  else k
               val (j1, lo, sawLo) = digits (i, 0, false)
             in
               if not sawLo then NONE        (* "{," "{}" "{x" ... -> literal *)
               else case peek j1 of
-                       SOME #"}" => SOME (lo, SOME NONE, j1 + 1)   (* {m} *)
+                       SOME #"}" => SOME (bounded lo, SOME NONE, j1 + 1)   (* {m} *)
                      | SOME #"," =>
                          (case peek (j1 + 1) of
-                              SOME #"}" => SOME (lo, NONE, j1 + 2)  (* {m,} *)
+                              SOME #"}" => SOME (bounded lo, NONE, j1 + 2)  (* {m,} *)
                             | _ =>
                                 let val (j2, hi, sawHi) = digits (j1 + 1, 0, false)
                                 in if sawHi
                                    then (case peek j2 of
                                              SOME #"}" =>
-                                               SOME (lo, SOME (SOME hi), j2 + 1)  (* {m,n} *)
+                                               SOME (bounded lo, SOME (SOME (bounded hi)),
+                                                     j2 + 1)  (* {m,n} *)
                                            | _ => NONE)
                                    else NONE
                                 end)
@@ -280,12 +313,9 @@ struct
                                else collect ((c, c2) :: ranges, j + 3)
                            | _ => collect ((c, c) :: ranges, j + 1))
               val (ranges, j) = collect ([], i0)
-              val label = (if neg then "[^" else "[")
-                          ^ String.concat (List.map (fn (a, b) =>
-                                String.str a ^ "-" ^ String.str b) ranges) ^ "]"
               fun inClass ch = List.exists (fn (a, b) => a <= ch andalso ch <= b) ranges
               val pred = if neg then (fn ch => not (inClass ch)) else inClass
-            in (Pred (label, pred), j) end
+            in (charSet pred, j) end
 
         val (r, j) = parseRegex 0
       in

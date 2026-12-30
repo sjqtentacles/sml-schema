@@ -25,6 +25,20 @@
      - `SAllOf`, `SAnyOf`, `SOneOf`, `SNot` -- combinators
      - `SDefs` -- `{"$defs": {...}}` (named sub-schemas for $ref)
 
+   All keywords of a schema object apply together: when they need more than
+   one of these constructors, the parser conjoins the parts with `SAllOf`.
+   `SObject`, `SArray`, `SString` and `SNumber` themselves reject an instance
+   of another type, so three schemas need more than one constructor:
+
+     - `{type: ["string", "null"]}` is `SAnyOf` of one schema per type;
+     - keywords without the matching `type` accept every instance of another
+       type, so `{minLength: 2}` is `SAnyOf [SNot any-string, SString ...]`.
+       Its errors are those of the last part;
+     - an integer bound that no `real` equals is rounded in the `SNumber` and
+       kept exactly beside it: `SAllOf [SNumber ..., SDefs exact]`, where
+       `exact` maps the keyword to `SConst` of the integer. `validate` uses
+       the exact one.
+
    Each constructor carries the relevant keyword fields as a record. Fields
    not present in the source schema default to "no constraint" (e.g.
    `minLength = 0`, `additionalProperties = true`).
@@ -33,14 +47,26 @@
    ------
    `fromJson` walks a `Json.json` value and builds a `schema`. Unknown
    keywords are ignored (draft 2020-12 permits vendor extensions). Malformed
-   keyword values (e.g. a non-integer `minLength`) cause an `Err`.
+   keyword values (e.g. a non-integer `minLength`) cause an `Err`, and so do
+   an unknown `type`, a malformed or unsupported `pattern`, and a `$ref` that
+   is unresolvable or cyclic.
+
+   A `$ref` is `#` or `#` and a JSON Pointer (RFC 6901) into the same
+   document. A schema with references parses to `SAllOf [SDefs table, s]`,
+   where `table` maps the text of each reference to its target.
+
+   `pattern` is an ECMA-262 regular expression, searched for anywhere in the
+   string: `[a-z]+` accepts "ab1", `^[a-z]+$` does not. (Earlier versions
+   matched the whole string and took `^` and `$` literally.) Lookaround,
+   backreferences, `\b`, `\B` and `\p` are not supported.
 
    Validator
    ---------
    `validate` checks an instance against a schema and returns a list of
    errors, each `{path, message}`. The path is a JSON Pointer-ish string
    (e.g. `/foo/0/bar` for `instance.foo[0].bar`). An empty list means the
-   instance is valid.
+   instance is valid. It raises `Schema` only for a hand-built `SString` with
+   a bad `pattern`.
 
    Keyword coverage
    ----------------
@@ -53,7 +79,8 @@
 signature SCHEMA =
 sig
   (* A schema value. The `integer` type is a subtype of `number`: a JSON
-     number with no fraction/exponent matches `integer`. *)
+     number with a zero fractional part (`1`, `1.0`, `1e2`) matches
+     `integer`. *)
   datatype schema =
       SObject of { properties : (string * schema) list
                  , required : string list
@@ -66,7 +93,7 @@ sig
                 }
     | SString of { minLength : int
                  , maxLength : int                   (* ~1 = no max *)
-                 , pattern : string option           (* regex, via sml-rederiv *)
+                 , pattern : string option           (* ECMA-262, unanchored *)
                  }
     | SNumber of { minimum : real option
                  , maximum : real option
@@ -76,7 +103,7 @@ sig
                  }
     | SBool
     | SNull
-    | SRef of string                              (* e.g. "#/$defs/Foo" *)
+    | SRef of string                              (* "#", "#/$defs/Foo", ... *)
     | SAllOf of schema list
     | SAnyOf of schema list
     | SOneOf of schema list

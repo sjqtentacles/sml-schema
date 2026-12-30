@@ -12,14 +12,27 @@ Part of the `sjqtentacles` monorepo of SML libraries. It depends on
 AST and parser) and [`sml-rederiv`](https://github.com/sjqtentacles/sml-rederiv)
 (vendored, for the `pattern` keyword's regex matching).
 
+> **Warning: `pattern` is a search, not a whole-string match.** As JSON Schema
+> requires, `{"pattern": "[a-z]+"}` accepts `"ab1"`, because part of the string
+> matches. Earlier versions of this library compared the whole string, so a
+> schema written for them now accepts more. To match the whole string, write
+> `^(?:...)$`, here `^[a-z]+$` (which earlier versions could not match).
+
 ## Features
 
 - **Schema ADT** -- `SObject`, `SArray`, `SString`, `SNumber`, `SBool`,
   `SNull`, `SRef`, `SAllOf`, `SAnyOf`, `SOneOf`, `SNot`, `SDefs`, `STrue`,
-  `SConst`, `SEnum` mirroring the draft 2020-12 keywords.
+  `SConst`, `SEnum` mirroring the draft 2020-12 keywords. The
+  keywords of one schema object all apply: the parser joins them with `SAllOf`.
 - **Parser** -- `fromJson : Json.json -> schema result` walks a JSON value and
   builds the typed schema tree. Unknown keywords are ignored (draft 2020-12
-  permits vendor extensions); malformed keyword values cause an `Err`.
+  permits vendor extensions); malformed keyword values cause an `Err`, as do
+  unknown types, malformed patterns and unresolvable or cyclic `$ref`s.
+- **References** -- a `$ref` is `#` or `#` followed by a JSON Pointer into the
+  same document, such as `#/$defs/Foo` or `#/properties/x`.
+- **Patterns** -- `pattern` is an ECMA-262 regular expression matched anywhere
+  in the string; anchor it with `^` and `$`. Lookaround, backreferences, `\b`,
+  `\B` and `\p` are not supported and cause an `Err`.
 - **Validator** -- `validate : schema -> Json.json -> error list` checks an
   instance against a schema. Each error carries a JSON-Pointer-style `path`
   and a `message`. An empty list means the instance is valid.
@@ -32,7 +45,7 @@ AST and parser) and [`sml-rederiv`](https://github.com/sjqtentacles/sml-rederiv)
 ## Status
 
 Working and tested. The parser and validator cover all the keywords listed
-above, exercised by a test suite of 70 assertions spanning type validation,
+above, exercised by a test suite of 157 assertions spanning type validation,
 object/array constraints, numeric bounds, pattern matching, enum/const,
 combinators, local `$ref`/`$defs` resolution, and large integers. Integer
 JSON values carry an arbitrary-precision `IntInf.int` (via the vendored
